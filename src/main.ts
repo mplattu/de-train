@@ -1,23 +1,20 @@
 import "./style.css";
 import { CATEGORIES, QUESTIONS, type CategoryId, type Question } from "./questions";
 import {
-  addAnswer,
   clearAnswers,
   deleteAnswer,
   loadAnswers,
+  loadRecording,
   loadSettings,
+  saveRecording,
   saveSettings,
   type Settings,
 } from "./storage";
-import {
-  getGermanVoices,
-  recognitionSupported,
-  speak,
-  startDictation,
-  stopSpeaking,
-  ttsSupported,
-  type Dictation,
-} from "./speech";
+import { getGermanVoices, speak, stopSpeaking, ttsSupported } from "./speech";
+import { recordingSupported, startRecording, type Recording } from "./recorder";
+
+/** Recordings are capped so they stay small enough for LocalStorage. */
+const MAX_RECORDING_SECONDS = 120;
 
 type View = "train" | "history" | "settings";
 
@@ -31,9 +28,10 @@ const state = {
   revealed: false,
   translationVisible: false,
   speaking: false,
-  dictation: null as Dictation | null,
-  draft: "",
-  justSaved: false,
+  recording: null as { rec: Recording; questionId: string; startedAt: number; timer: number } | null,
+  recordPending: false,
+  recordError: "",
+  player: null as HTMLAudioElement | null,
   voices: [] as SpeechSynthesisVoice[],
 };
 
@@ -81,21 +79,16 @@ function formatDate(ts: number): string {
 
 // ---------- training actions ----------
 
-function stopDictation(): void {
-  state.dictation?.stop();
-  state.dictation = null;
-}
-
 function nextQuestion(): void {
-  stopDictation();
+  void finishRecording();
+  stopPlayback();
   stopSpeaking();
   if (state.deck.length === 0) rebuildDeck();
   const id = state.deck.shift();
   state.current = id ? (questionById.get(id) ?? null) : null;
   state.revealed = false;
   state.translationVisible = state.settings.showTranslation;
-  state.draft = "";
-  state.justSaved = false;
+  state.recordError = "";
   state.speaking = false;
   render();
   if (state.current && state.settings.autoSpeak) readAloud();
@@ -126,52 +119,100 @@ function updateSpeakButton(): void {
   if (btn) btn.innerHTML = state.speaking ? "⏹ Stop" : "🔊 Read aloud";
 }
 
-function saveCurrentAnswer(): void {
-  const text = state.draft.trim();
-  if (!state.current || !text) return;
-  stopDictation();
-  addAnswer(state.current.id, text);
-  state.draft = "";
-  state.justSaved = true;
-  state.revealed = true;
-  render();
+function formatDuration(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-function toggleDictation(): void {
-  if (state.dictation) {
-    stopDictation();
+function recordButtonLabel(): string {
+  if (state.recording) return `⏹ Stop recording (${formatDuration(Date.now() - state.recording.startedAt)})`;
+  return state.recordPending ? "⏺ Starting…" : "⏺ Record answer";
+}
+
+async function toggleRecording(): Promise<void> {
+  if (state.recording) {
+    await finishRecording();
+    return;
+  }
+  if (!state.current || state.recordPending) return;
+  const questionId = state.current.id;
+  stopSpeaking();
+  state.speaking = false;
+  stopPlayback();
+  state.recordError = "";
+  state.recordPending = true;
+  render();
+  let rec: Recording;
+  try {
+    rec = await startRecording();
+  } catch {
+    state.recordPending = false;
+    state.recordError =
+      "Could not access the microphone. Allow microphone access in your browser settings to record answers.";
     render();
     return;
   }
-  stopSpeaking();
-  state.speaking = false;
-  const base = state.draft.trim();
-  const textarea = () => document.querySelector<HTMLTextAreaElement>("#answer");
-  state.dictation = startDictation({
-    onText: (finalText, interim) => {
-      state.draft = [base, finalText].filter(Boolean).join(" ");
-      const ta = textarea();
-      if (ta) ta.value = [state.draft, interim].filter(Boolean).join(" ");
-      updateSaveButton();
-    },
-    onEnd: () => {
-      state.dictation = null;
-      render();
-    },
-    onError: (err) => {
-      state.dictation = null;
-      if (err === "not-allowed" || err === "service-not-allowed") {
-        alert("Microphone access was denied. Allow it in your browser settings to dictate answers.");
-      }
-      render();
-    },
-  });
+  state.recordPending = false;
+  // The trainee may have moved on while the permission prompt was open.
+  if (state.current?.id !== questionId || state.view !== "train") {
+    rec.cancel();
+    render();
+    return;
+  }
+  const startedAt = Date.now();
+  const timer = window.setInterval(() => {
+    if (Date.now() - startedAt >= MAX_RECORDING_SECONDS * 1000) {
+      void finishRecording();
+      return;
+    }
+    const btn = document.querySelector<HTMLButtonElement>("#record");
+    if (btn) btn.textContent = recordButtonLabel();
+  }, 250);
+  state.recording = { rec, questionId, startedAt, timer };
   render();
 }
 
-function updateSaveButton(): void {
-  const btn = document.querySelector<HTMLButtonElement>("#save");
-  if (btn) btn.disabled = state.draft.trim() === "";
+/** Stops an ongoing recording and stores it as the latest answer to its question. */
+async function finishRecording(): Promise<void> {
+  const r = state.recording;
+  if (!r) return;
+  state.recording = null;
+  clearInterval(r.timer);
+  render();
+  const audio = await r.rec.stop();
+  if (!saveRecording(r.questionId, audio)) {
+    state.recordError = "The recording is too large to be stored in this browser.";
+  }
+  render();
+}
+
+function stopPlayback(): void {
+  if (!state.player) return;
+  state.player.pause();
+  state.player = null;
+}
+
+function togglePlayback(): void {
+  if (state.player) {
+    stopPlayback();
+    render();
+    return;
+  }
+  const latest = state.current && loadRecording(state.current.id);
+  if (!latest) return;
+  stopSpeaking();
+  state.speaking = false;
+  const player = new Audio(latest.audio);
+  const done = () => {
+    if (state.player !== player) return;
+    state.player = null;
+    render();
+  };
+  player.onended = done;
+  player.onerror = done;
+  state.player = player;
+  player.play().catch(done);
+  render();
 }
 
 // ---------- views ----------
@@ -192,10 +233,10 @@ function renderTrain(): string {
       <section class="card intro">
         <h2>Practise your au pair interview</h2>
         <p>You will hear typical questions a host family might ask — in German. Answer each one
-        out loud or in writing, just like in a real interview call.</p>
+        out loud, just like in a real interview call.</p>
         <ul>
           <li>🔊 Questions are read aloud with your browser's German voice.</li>
-          <li>✍️ Type your answer${recognitionSupported ? " or 🎤 dictate it" : ""} and save it.</li>
+          <li>⏺ Record your spoken answer and listen to how you sound.</li>
           <li>📚 Review and improve your saved answers under <em>My answers</em>.</li>
         </ul>
         ${ttsSupported ? "" : `<p class="warn">Your browser does not support speech output. You can still practise with the text.</p>`}
@@ -211,9 +252,7 @@ function renderTrain(): string {
 
   const hidden = state.settings.listeningMode && !state.revealed;
   const position = state.roundSize - state.deck.length;
-  const previous = loadAnswers()
-    .filter((a) => a.questionId === q.id)
-    .sort((a, b) => b.createdAt - a.createdAt);
+  const latest = loadRecording(q.id);
 
   return `
     ${renderCategoryChips()}
@@ -239,29 +278,18 @@ function renderTrain(): string {
     </section>
 
     <section class="card answer-card">
-      <label for="answer"><strong>Deine Antwort</strong></label>
-      <textarea id="answer" lang="de" spellcheck="true" rows="5"
-        placeholder="Schreib deine Antwort auf Deutsch…">${esc(state.draft)}</textarea>
-      <div class="actions">
-        ${
-          recognitionSupported
-            ? `<button id="dictate" class="${state.dictation ? "recording" : ""}">${state.dictation ? "⏺ Listening… stop" : "🎤 Dictate"}</button>`
-            : ""
-        }
-        <button class="primary" id="save" ${state.draft.trim() ? "" : "disabled"}>Save answer</button>
-        <span class="hint">Ctrl + Enter to save</span>
-      </div>
-      ${state.justSaved ? `<p class="saved">✅ Saved! Press <em>Nächste Frage</em> to continue.</p>` : ""}
+      <strong>Deine Antwort</strong>
       ${
-        previous.length
-          ? `<details class="previous" ${state.justSaved ? "open" : ""}>
-               <summary>Your previous answers (${previous.length})</summary>
-               <ul>${previous
-                 .map((a) => `<li><time>${formatDate(a.createdAt)}</time><p lang="de">${esc(a.text)}</p></li>`)
-                 .join("")}</ul>
-             </details>`
-          : ""
+        recordingSupported
+          ? `<p class="hint">Answer out loud and record yourself, then listen to your answer.</p>
+             <div class="actions">
+               <button id="record" class="${state.recording ? "recording" : "primary"}" ${state.recordPending ? "disabled" : ""}>${recordButtonLabel()}</button>
+               <button id="play" ${latest && !state.recording ? "" : "disabled"}>${state.player ? "⏹ Stop" : "▶ Listen to my answer"}</button>
+             </div>
+             <p class="hint">${latest ? `Latest recording: <time>${formatDate(latest.createdAt)}</time>` : "No recording for this question yet."}</p>`
+          : `<p class="warn">Your browser does not support audio recording.</p>`
       }
+      ${state.recordError ? `<p class="warn">${esc(state.recordError)}</p>` : ""}
     </section>`;
 }
 
@@ -358,12 +386,12 @@ function render(): void {
 document.querySelector("nav")!.addEventListener("click", (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-view]");
   if (!btn) return;
-  stopDictation();
   stopSpeaking();
   state.speaking = false;
+  stopPlayback();
   state.view = btn.dataset.view as View;
-  state.justSaved = false;
   render();
+  void finishRecording();
 });
 
 viewEl.addEventListener("click", (e) => {
@@ -418,11 +446,11 @@ viewEl.addEventListener("click", (e) => {
       state.translationVisible = !state.translationVisible;
       render();
       break;
-    case "dictate":
-      toggleDictation();
+    case "record":
+      void toggleRecording();
       break;
-    case "save":
-      saveCurrentAnswer();
+    case "play":
+      togglePlayback();
       break;
     case "export":
       exportAnswers();
@@ -444,14 +472,7 @@ viewEl.addEventListener("click", (e) => {
 
 viewEl.addEventListener("input", (e) => {
   const el = e.target as HTMLInputElement;
-  if (el.id === "answer") {
-    state.draft = el.value;
-    if (state.justSaved) {
-      state.justSaved = false;
-      document.querySelector(".saved")?.remove();
-    }
-    updateSaveButton();
-  } else if (el.id === "rate") {
+  if (el.id === "rate") {
     updateSettings({ rate: Number(el.value) });
     document.querySelector("#rate-out")!.textContent = `${state.settings.rate.toFixed(2)}×`;
   }
@@ -466,12 +487,6 @@ viewEl.addEventListener("change", (e) => {
   }
 });
 
-viewEl.addEventListener("keydown", (e) => {
-  if ((e.target as HTMLElement).id === "answer" && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-    e.preventDefault();
-    saveCurrentAnswer();
-  }
-});
 
 function exportAnswers(): void {
   const data = loadAnswers().map((a) => ({

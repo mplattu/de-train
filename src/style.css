@@ -94,28 +94,11 @@ button.recording { background: var(--accent); color: var(--accent-ink); animatio
 .translation { color: var(--muted); font-style: italic; margin: 0.25rem 0; }
 .hidden-q { text-align: center; padding: 1rem 0; color: var(--muted); }
 
-textarea {
-  width: 100%;
-  margin-top: 0.5rem;
-  font: inherit;
-  font-size: 1.05rem;
-  padding: 0.75rem;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  resize: vertical;
-}
-textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
-
 .hint { color: var(--muted); font-size: 0.85rem; }
-.saved { color: var(--ok); margin-bottom: 0; }
 .warn { color: var(--accent); }
 
-.previous { margin-top: 1rem; }
-.previous summary { cursor: pointer; color: var(--muted); }
-.previous ul, .answers { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap: 0.75rem; }
-.previous li, .answers li { border-left: 3px solid var(--border); padding-left: 0.75rem; }
+.answers { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap: 0.75rem; }
+.answers li { border-left: 3px solid var(--border); padding-left: 0.75rem; }
 time { font-size: 0.8rem; color: var(--muted); }
 li p { margin: 0.25rem 0 0; white-space: pre-wrap; }
 

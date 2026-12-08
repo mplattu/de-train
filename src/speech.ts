@@ -1,4 +1,4 @@
-// Text-to-speech (speechSynthesis) and optional speech recognition for dictating answers.
+// Text-to-speech (speechSynthesis) for reading questions aloud.
 
 const LANG = "de-DE";
 
@@ -42,65 +42,4 @@ export function speak(text: string, { voiceURI, rate, onEnd }: SpeakOptions): vo
 
 export function stopSpeaking(): void {
   if (ttsSupported) speechSynthesis.cancel();
-}
-
-// --- Speech recognition (Chrome/Edge/Safari expose it, Firefox does not) ---
-
-interface RecognitionResultEvent extends Event {
-  resultIndex: number;
-  results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>;
-}
-
-interface Recognition extends EventTarget {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  start(): void;
-  stop(): void;
-  onresult: ((e: RecognitionResultEvent) => void) | null;
-  onend: (() => void) | null;
-  onerror: ((e: Event & { error?: string }) => void) | null;
-}
-
-type RecognitionCtor = new () => Recognition;
-
-const RecognitionImpl: RecognitionCtor | undefined =
-  (window as unknown as { SpeechRecognition?: RecognitionCtor }).SpeechRecognition ??
-  (window as unknown as { webkitSpeechRecognition?: RecognitionCtor }).webkitSpeechRecognition;
-
-export const recognitionSupported = RecognitionImpl !== undefined;
-
-export interface Dictation {
-  stop(): void;
-}
-
-/**
- * Starts dictation in German. `onText` receives the final text recognised so far plus the
- * current interim fragment, so the caller can show live feedback.
- */
-export function startDictation(handlers: {
-  onText: (finalText: string, interim: string) => void;
-  onEnd: () => void;
-  onError: (error: string) => void;
-}): Dictation | null {
-  if (!RecognitionImpl) return null;
-  const rec = new RecognitionImpl();
-  rec.lang = LANG;
-  rec.continuous = true;
-  rec.interimResults = true;
-  let finalText = "";
-  rec.onresult = (e) => {
-    let interim = "";
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const result = e.results[i];
-      const transcript = result[0].transcript;
-      if (result.isFinal) finalText += (finalText ? " " : "") + transcript.trim();
-      else interim += transcript;
-    }
-    handlers.onText(finalText, interim.trim());
-  };
-  rec.onerror = (e) => handlers.onError(e.error ?? "unknown");
-  rec.onend = handlers.onEnd;
-  rec.start();
-  return { stop: () => rec.stop() };
 }
