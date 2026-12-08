@@ -25,3 +25,9 @@ The app is fully static (Vite + TypeScript, no framework). Saved answers and set
 stored in the browser's LocalStorage. Text-to-speech uses the Web Speech API; answer dictation
 is offered in browsers that support speech recognition (Chrome, Edge, Safari).
 Questions live in `src/questions.ts`.
+
+## Deployment
+
+Every push to `main` builds the app and publishes `dist/` to GitHub Pages via
+`.github/workflows/deploy.yml`. In the repository settings, set
+**Pages → Build and deployment → Source** to **GitHub Actions**.
